@@ -15,7 +15,7 @@ import numpy as np
 from backtest.data_fetcher import DataFetcher
 from backtest.strategies import (
     MovingAverageCross, MomentumStrategy, BuyAndHold,
-    BollingerBands, RSIStrategy, MACDStrategy, VolumeBreakout,
+    BollingerBands, RSIStrategy, MACDStrategy, VolumeBreakout, ChanStrategy,
 )
 from backtest.engine import BacktestEngine
 from backtest.factors import FactorStrategy
@@ -174,6 +174,8 @@ def _create_strategy(key, params):
         'factor': lambda: FactorStrategy(
             top_pct=params.get('top_pct', 0.2),
             bottom_pct=params.get('bottom_pct', 0.2)),
+        'chan': lambda: ChanStrategy(holding=int(params.get('holding', 20)),
+                                     warmup=int(params.get('warmup', 60))),
         'buy_hold': lambda: BuyAndHold(),
     }
     return mapping.get(key, mapping['buy_hold'])()

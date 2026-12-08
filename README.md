@@ -5,7 +5,7 @@
 ## 功能
 
 - 通过 AkShare / 腾讯接口获取 A 股历史行情数据
-- 内置 7 种交易策略：双均线交叉、布林带、RSI、MACD、成交量突破、动量、多因子
+- 内置 8 种交易策略：双均线交叉、布林带、RSI、MACD、成交量突破、动量、多因子、**缠论买点**
 - 支持仓位管理：固定比例、凯利公式
 - 支持佣金、滑点、止损等风控设置
 - 计算夏普比率、索提诺比率、最大回撤、Calmar 比率等专业指标
@@ -28,6 +28,20 @@ python webapp/app.py
 
 Windows 用户也可以双击 `webapp/run.bat` 一键启动 Web 界面。
 
+## 缠论买点统计回测
+
+缠论买点是线段级背驰确认，信号稀疏（单只股票几年仅个位数）。用多股票
+walk-forward 统计其后续收益，避免单票样本不足：
+
+```bash
+python -m backtest.chan_backtest --years 6                 # 默认 12 只大盘股
+python -m backtest.chan_backtest --codes 600519,000001     # 指定股票
+python -m backtest.chan_backtest --out outputs/chan.json   # 保存逐笔明细
+```
+
+逐根只用当日及之前数据重算缠论，买点「首次可见」时计入，统计其后
+5/10/20 日收益与同期全样本基准对照，严格无前视。
+
 ## 项目结构
 
 ```
@@ -35,6 +49,8 @@ quant-backtest/
 ├── backtest/
 │   ├── engine.py          # 回测引擎
 │   ├── strategies.py      # 交易策略
+│   ├── chan_engine.py     # 缠论108课核心（包含处理→分型→笔→线段→中枢→背驰→买卖点）
+│   ├── chan_backtest.py   # 缠论买点 walk-forward 统计回测
 │   ├── factors.py         # 多因子打分
 │   ├── risk_manager.py    # 仓位管理
 │   ├── data_fetcher.py    # 数据获取
@@ -74,6 +90,7 @@ quant-backtest/
 | 成交量突破 | 价格创新高 + 放量时买入 |
 | 动量 | N 日收益率超过阈值时买入 |
 | 多因子 | 基于动量、波动率、量价等因子综合打分 |
+| 缠论买点 | 按《教你炒股票108课》逐根计算：包含处理→分型→笔→线段→中枢→背驰→一/二/三类买点，买点首次可见时买入，持有 N 日后卖出（`holding`/`warmup` 可调，严格无前视） |
 | 买入持有 | 基准策略，第一天买入后持有不动 |
 
 ## 回测指标

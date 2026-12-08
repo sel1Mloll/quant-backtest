@@ -7,7 +7,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from backtest.data_fetcher import DataFetcher
 from backtest.strategies import (
     MovingAverageCross, MomentumStrategy, BuyAndHold,
-    BollingerBands, RSIStrategy, MACDStrategy, VolumeBreakout,
+    BollingerBands, RSIStrategy, MACDStrategy, VolumeBreakout, ChanStrategy,
 )
 from backtest.engine import BacktestEngine
 from backtest.factors import FactorStrategy
@@ -52,10 +52,11 @@ def main():
         ("6", "动量策略", "Momentum"),
         ("7", "多因子策略", "Factor Strategy"),
         ("8", "买入持有（基准）", "Buy & Hold"),
+        ("9", "缠论买点（108课）", "Chan Theory"),
     ]
     for key, name, desc in menu:
         print(f"  {key}. {name} ({desc})")
-    choice = input("请输入 (1-8): ") or "1"
+    choice = input("请输入 (1-9): ") or "1"
 
     if choice == "1":
         s = int(input("短期均线窗口（默认 5）: ") or "5")
@@ -85,6 +86,9 @@ def main():
         strategy = MomentumStrategy(lookback=lb, threshold=th)
     elif choice == "7":
         strategy = FactorStrategy()
+    elif choice == "9":
+        hold = int(input("  持有交易日数（默认 20）: ") or "20")
+        strategy = ChanStrategy(holding=hold)
     else:
         strategy = BuyAndHold()
 

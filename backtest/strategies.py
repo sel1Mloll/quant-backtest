@@ -4,6 +4,8 @@ import pandas as pd
 import numpy as np
 from abc import ABC, abstractmethod
 
+from .chan_engine import chan_from_bars
+
 
 class BaseStrategy(ABC):
     """策略基类"""
@@ -220,6 +222,83 @@ class VolumeBreakout(BaseStrategy):
         sell_signal = close == recent_low
         signals[sell_signal] = -1
 
+        return signals
+
+
+class ChanStrategy(BaseStrategy):
+    """
+    缠论买点策略（缠中说禅 108 课，日线级）
+
+    在每个交易日 t，只用 data[:t+1] 重算缠论结构（包含处理→分型→笔→线段→
+    中枢→背驰→一/二/三类买点），一旦出现「此前未见」的新买点即买入，
+    持有 holding 根后卖出。严格无前视：t 时刻只消费 t 及之前的数据。
+
+    Parameters
+    ----------
+    holding : int, default 20
+        持有交易日数（到点强制平仓，与 walk-forward 统计口径一致）
+    warmup : int, default 60
+        前 warmup 根仅用于结构计算，不产生信号（缠论需足够 K 线成笔成段）
+    buy_types : tuple, optional
+        允许买入的缠论买点类型，默认一类/二类/三类全开
+    """
+
+    BUY_TYPES = ("一类买点", "二类买点", "三类买点")
+
+    def __init__(self, holding: int = 20, warmup: int = 60, buy_types=None):
+        super().__init__(name=f"Chan({holding}d)")
+        self.holding = int(holding)
+        self.warmup = int(warmup)
+        self.buy_types = tuple(buy_types) if buy_types else self.BUY_TYPES
+        self.last_diag = None
+
+    def generate_signals(self, data: pd.DataFrame) -> pd.Series:
+        signals = pd.Series(0, index=data.index)
+        if len(data) < self.warmup + 1:
+            self.last_diag = {"ok": False, "reason": "数据不足 warmup"}
+            return signals
+
+        dates = [str(d)[:10] for d in data["date"]]
+        opens = data["open"].tolist()
+        highs = data["high"].tolist()
+        lows = data["low"].tolist()
+        closes = data["close"].tolist()
+        vols = (data["volume"].tolist() if "volume" in data.columns
+                else data["amount"].tolist() if "amount" in data.columns
+                else [0.0] * len(data))
+
+        seen = set()          # 已触发过的买点 (type,date,price)
+        entry_i = None        # 当前持仓的买入下标
+        n_buy = n_sell = 0
+        for t in range(self.warmup, len(data)):
+            try:
+                r = chan_from_bars(dates[:t + 1], opens[:t + 1], highs[:t + 1],
+                                   lows[:t + 1], closes[:t + 1], vols[:t + 1])
+            except Exception:
+                continue
+            for bp in (r.get("buypoints") or []):
+                if bp.get("type") not in self.buy_types:
+                    continue
+                key = (bp.get("type"), bp.get("date"), bp.get("price"))
+                if key in seen:
+                    continue
+                seen.add(key)
+                # 首次可见 -> 次日以收盘价买入（engin.shift(1) 避免当日前视）
+                if entry_i is None:
+                    signals.iloc[t] = 1
+                    entry_i = t
+                    n_buy += 1
+                    break
+            if entry_i is not None and t >= entry_i + self.holding:
+                signals.iloc[t] = -1
+                entry_i = None
+                n_sell += 1
+        # 尾部未到持有期的头寸，最后一根平仓，保证信号配对
+        if entry_i is not None:
+            signals.iloc[-1] = -1
+            n_sell += 1
+        self.last_diag = {"ok": True, "buys": n_buy, "sells": n_sell,
+                          "seen_points": len(seen)}
         return signals
 
 

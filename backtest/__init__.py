@@ -17,6 +17,7 @@ from .strategies import (
     RSIStrategy,
     MACDStrategy,
     VolumeBreakout,
+    ChanStrategy,
 )
 from .metrics import calculate_metrics
 from .data_fetcher import DataFetcher

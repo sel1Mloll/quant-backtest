@@ -83,6 +83,7 @@ body{font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;background
           <option value="volume_breakout">成交量突破</option>
           <option value="momentum">动量策略</option>
           <option value="factor">多因子策略</option>
+          <option value="chan">缠论买点（108课）</option>
           <option value="buy_hold">买入持有（基准）</option>
         </select>
       </div>
@@ -154,6 +155,7 @@ const SP={
   volume_breakout:[{k:'lookback',l:'回溯天数',d:20,min:5,max:100},{k:'volume_ratio',l:'成交量倍数',d:1.5,min:1,max:5,step:0.1}],
   momentum:[{k:'lookback',l:'回溯天数',d:20,min:5,max:200},{k:'threshold',l:'阈值',d:0.05,min:0.01,max:0.5,step:0.01}],
   factor:[{k:'top_pct',l:'买入分位',d:0.2,min:0.05,max:0.5,step:0.05},{k:'bottom_pct',l:'卖出分位',d:0.2,min:0.05,max:0.5,step:0.05}],
+  chan:[{k:'holding',l:'持有交易日',d:20,min:5,max:120},{k:'warmup',l:'结构预热K线',d:60,min:30,max:150}],
   buy_hold:[]
 };
 let charts={};
