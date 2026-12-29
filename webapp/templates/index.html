@@ -98,6 +98,14 @@ body{font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;background
           <option value="momentum">动量策略</option>
           <option value="factor">多因子策略</option>
           <option value="chan">缠论买点（108课）</option>
+          <option value="donchian">唐奇安通道突破（海龟趋势）</option>
+          <option value="turtle">海龟交易（唐奇安+ATR跟踪止损）</option>
+          <option value="kdj">KDJ 低位金叉 / 高位死叉</option>
+          <option value="bollinger_breakout">布林带突破（趋势版）</option>
+          <option value="dual_thrust">Dual Thrust 区间突破</option>
+          <option value="zscore">Z-Score 均值回归</option>
+          <option value="keltner">肯特纳通道突破（EMA+ATR）</option>
+          <option value="macd_rsi">MACD + RSI 共振</option>
           <option value="buy_hold">买入持有（基准）</option>
         </select>
       </div>
@@ -175,6 +183,7 @@ body{font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;background
       <div id="warn-bar"></div>
       <div id="data-info-bar"></div>
       <div class="kpi" id="kpi-grid"></div>
+      <div class="chart-box"><h3>K线与买卖点</h3><div id="c-kline" style="height:520px"></div></div>
       <div class="chart-box"><h3>净值曲线</h3><div id="c-equity" style="height:400px"></div></div>
       <div class="chart-row">
         <div class="chart-box"><h3>回撤</h3><div id="c-dd" style="height:260px"></div></div>
@@ -198,6 +207,14 @@ const SP={
   momentum:[{k:'lookback',l:'回溯天数',d:20,min:5,max:200},{k:'threshold',l:'阈值',d:0.05,min:0.01,max:0.5,step:0.01}],
   factor:[{k:'top_pct',l:'买入分位',d:0.2,min:0.05,max:0.5,step:0.05},{k:'bottom_pct',l:'卖出分位',d:0.2,min:0.05,max:0.5,step:0.05}],
   chan:[{k:'holding',l:'持有交易日',d:20,min:5,max:120},{k:'warmup',l:'结构预热K线',d:60,min:30,max:150}],
+  donchian:[{k:'entry_window',l:'入场窗口（突破N日高）',d:20,min:5,max:120},{k:'exit_window',l:'离场窗口（跌破M日低）',d:10,min:3,max:60}],
+  turtle:[{k:'entry',l:'入场窗口',d:20,min:5,max:120},{k:'exit_window',l:'离场窗口',d:10,min:3,max:60},{k:'atr_period',l:'ATR周期',d:14,min:5,max:60},{k:'atr_mult',l:'ATR止损倍数',d:2,min:0.5,max:5,step:0.1}],
+  kdj:[{k:'n',l:'RSV周期',d:9,min:3,max:60},{k:'k_smooth',l:'K平滑',d:3,min:2,max:10},{k:'d_smooth',l:'D平滑',d:3,min:2,max:10}],
+  bollinger_breakout:[{k:'window',l:'窗口',d:20,min:5,max:100},{k:'num_std',l:'标准差倍数',d:2,min:0.5,max:5,step:0.1}],
+  dual_thrust:[{k:'lookback',l:'回溯天数',d:4,min:2,max:30},{k:'k1',l:'上轨系数 k1',d:0.25,min:0.1,max:1,step:0.05},{k:'k2',l:'下轨系数 k2',d:0.25,min:0.1,max:1,step:0.05}],
+  zscore:[{k:'window',l:'窗口',d:20,min:5,max:120},{k:'entry_z',l:'入场 Z 值',d:1.5,min:0.5,max:4,step:0.1},{k:'exit_z',l:'离场 Z 值',d:1.0,min:0.1,max:3,step:0.1}],
+  keltner:[{k:'ema_window',l:'EMA 窗口',d:20,min:5,max:120},{k:'atr_window',l:'ATR 周期',d:10,min:3,max:60},{k:'mult',l:'ATR 倍数',d:2,min:0.5,max:5,step:0.1}],
+  macd_rsi:[{k:'fast',l:'快线周期',d:12,min:2,max:50},{k:'slow',l:'慢线周期',d:26,min:5,max:100},{k:'signal',l:'信号线周期',d:9,min:2,max:50},{k:'rsi_period',l:'RSI 周期',d:14,min:2,max:60},{k:'rsi_buy_cap',l:'买入 RSI 上限',d:60,min:30,max:90},{k:'rsi_sell',l:'RSI 卖出线',d:80,min:60,max:95}],
   buy_hold:[]
 };
 let charts={};
@@ -369,6 +386,7 @@ function render(d){
   document.getElementById('data-info-bar').innerHTML=
     '<span class="data-info">'+d.strategy_name+' | 数据: '+di.total_rows+'条 '+di.start_date+' ~ '+di.end_date+'</span>';
   try{renderKPI(d.metrics)}catch(e){console.error('KPI:',e)}
+  try{renderKline(d.kline,d.trades)}catch(e){console.error('Kline:',e)}
   try{renderEquity(d.equity_curve,d.strategy_name)}catch(e){console.error('Equity:',e)}
   try{renderDrawdown(d.drawdown)}catch(e){console.error('DD:',e)}
   try{renderSharpe(d.rolling_sharpe)}catch(e){console.error('Sharpe:',e)}
@@ -377,7 +395,7 @@ function render(d){
   try{renderTrades(d.trades)}catch(e){console.error('Trades:',e)}
 }
 
-var KPI_MAP=[['总收益率',''],['年化收益率',''],['夏普比率',''],['索提诺比率',''],['最大回撤','neg'],
+var KPI_MAP=[['总收益率',''],['年化收益率',''],['基准收益率','neu'],['超额收益',''],['夏普比率',''],['索提诺比率',''],['最大回撤','neg'],
   ['年化波动率',''],['Calmar比率',''],['日胜率',''],['交易天数','neu'],
   ['成交模式','neu'],['成交笔数','neu'],['平仓笔数','neu'],['单笔胜率',''],['盈亏比',''],
   ['最大连亏','neu'],['总交易费用','neu'],['交易成本占比','neu']];
@@ -402,6 +420,80 @@ var T={backgroundColor:'transparent',textStyle:{color:'#8899aa',fontFamily:'Micr
   tooltip:{trigger:'axis',backgroundColor:'#1a2740',borderColor:'#1e3048',textStyle:{color:'#e2e8f0',fontSize:12}},
   xAxis:{type:'category',axisLine:{lineStyle:{color:'#1e3048'}},axisTick:{show:false},axisLabel:{color:'#556677',fontSize:10}},
   yAxis:{type:'value',splitLine:{lineStyle:{color:'#1e3048',type:'dashed'}},axisLine:{show:false},axisLabel:{color:'#556677',fontSize:10}}};
+
+function renderKline(k,trades){
+  if(!k||!k.dates||!k.dates.length)return;
+  if(charts.kline){try{charts.kline.dispose()}catch(e){}}
+  charts.kline=echarts.init(document.getElementById('c-kline'));
+  var dates=k.dates;
+  var ohlc=dates.map(function(_,i){return [k.open[i],k.close[i],k.low[i],k.high[i]]});
+  var vols=dates.map(function(_,i){return {value:k.volume[i],itemStyle:{color:k.close[i]>=k.open[i]?'rgba(255,23,68,.55)':'rgba(0,200,83,.55)'}}});
+  var buys=[],sells=[];
+  (trades||[]).forEach(function(t){
+    if(!t||dates.indexOf(t.date)<0)return;
+    var act=t.action||'';
+    var item={value:[t.date,t.price],raw:t};
+    if(act.indexOf('买')>=0)buys.push(item);
+    else if(act.indexOf('卖')>=0)sells.push(item);
+  });
+  function tradeText(d){
+    var out='';
+    var list=(trades||[]).filter(function(t){return t&&t.date===d});
+    list.forEach(function(t){
+      var c=(t.action||'').indexOf('买')>=0?'#ff5252':'#00e676';
+      var s='<br><span style="color:'+c+'">'+t.action+'</span> @'+t.price.toFixed(2);
+      if(t.shares!=null)s+=' '+t.shares+'股';
+      if(t.pnl!=null&&!isNaN(t.pnl))s+=' 盈亏 '+(t.pnl>=0?'+':'')+t.pnl.toFixed(2);
+      if(t.reason)s+=' ('+t.reason+')';
+      out+=s;
+    });
+    return out;
+  }
+  var opt={
+    backgroundColor:'transparent',
+    textStyle:{color:'#8899aa',fontFamily:'Microsoft YaHei'},
+    legend:{data:['K线','MA5','MA10','MA20','MA60','买入','卖出'],top:6,textStyle:{color:'#8899aa',fontSize:11},itemWidth:14,itemHeight:8},
+    tooltip:{trigger:'axis',axisPointer:{type:'cross',crossStyle:{color:'#556677'}},
+      backgroundColor:'#1a2740',borderColor:'#1e3048',textStyle:{color:'#e2e8f0',fontSize:12},
+      formatter:function(ps){
+        if(!ps||!ps.length)return '';
+        var d=ps[0].axisValue;var i=dates.indexOf(d);
+        if(i<0)return d;
+        var chg=i>0&&k.close[i-1]?k.close[i]/k.close[i-1]-1:0;
+        var c=chg>=0?'#ff5252':'#00e676';
+        var s=d+'<br>开 '+k.open[i].toFixed(2)+'　高 '+k.high[i].toFixed(2)+'<br>低 '+k.low[i].toFixed(2)+'　收 '+k.close[i].toFixed(2)
+          +' <span style="color:'+c+'">'+(chg>=0?'+':'')+(chg*100).toFixed(2)+'%</span>'
+          +'<br>成交量 '+k.volume[i];
+        return s+tradeText(d);
+      }},
+    axisPointer:{link:[{xAxisIndex:'all'}]},
+    grid:[{left:62,right:20,top:44,height:'52%'},{left:62,right:20,top:'72%',height:'14%'}],
+    xAxis:[
+      {type:'category',gridIndex:0,data:dates,axisLine:{lineStyle:{color:'#1e3048'}},axisTick:{show:false},axisLabel:{color:'#556677',fontSize:10},boundaryGap:true},
+      {type:'category',gridIndex:1,data:dates,axisLine:{lineStyle:{color:'#1e3048'}},axisTick:{show:false},axisLabel:{show:false},boundaryGap:true}
+    ],
+    yAxis:[
+      {type:'value',gridIndex:0,scale:true,splitLine:{lineStyle:{color:'#1e3048',type:'dashed'}},axisLine:{show:false},axisLabel:{color:'#556677',fontSize:10}},
+      {type:'value',gridIndex:1,scale:true,splitNumber:2,splitLine:{show:false},axisLine:{show:false},axisLabel:{color:'#556677',fontSize:10,formatter:function(v){return v>=1e8?(v/1e8).toFixed(1)+'亿':v>=1e4?(v/1e4).toFixed(0)+'万':v}}}
+    ],
+    dataZoom:[
+      {type:'inside',xAxisIndex:[0,1],start:0,end:100},
+      {type:'slider',xAxisIndex:[0,1],bottom:8,height:18,start:0,end:100,borderColor:'#1e3048',backgroundColor:'#111b27',fillerColor:'rgba(41,121,255,.18)',dataBackground:{lineStyle:{color:'#1e3048'},areaStyle:{color:'#162031'}},selectedDataBackground:{lineStyle:{color:'#2979ff'},areaStyle:{color:'rgba(41,121,255,.15)'}},textStyle:{color:'#556677',fontSize:10}}
+    ],
+    series:[
+      {name:'K线',type:'candlestick',data:ohlc,
+       itemStyle:{color:'#ff5252',color0:'#00c853',borderColor:'#ff5252',borderColor0:'#00c853'}},
+      {name:'MA5',type:'line',data:k.ma5,smooth:true,symbol:'none',lineStyle:{width:1,color:'#ffd54f'}},
+      {name:'MA10',type:'line',data:k.ma10,smooth:true,symbol:'none',lineStyle:{width:1,color:'#4dd0e1'}},
+      {name:'MA20',type:'line',data:k.ma20,smooth:true,symbol:'none',lineStyle:{width:1.2,color:'#ba68c8'}},
+      {name:'MA60',type:'line',data:k.ma60,smooth:true,symbol:'none',lineStyle:{width:1.2,color:'#90a4ae'}},
+      {name:'买入',type:'scatter',data:buys,symbol:'triangle',symbolSize:13,itemStyle:{color:'#ff1744'},z:10},
+      {name:'卖出',type:'scatter',data:sells,symbol:'triangle',symbolRotate:180,symbolSize:13,itemStyle:{color:'#00e676'},z:10},
+      {name:'成交量',type:'bar',xAxisIndex:1,yAxisIndex:1,data:vols,barMaxWidth:8}
+    ]
+  };
+  charts.kline.setOption(opt,true);
+}
 
 function renderEquity(eq,name){
   if(charts.equity){try{charts.equity.dispose()}catch(e){}}

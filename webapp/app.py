@@ -16,6 +16,8 @@ from backtest.data_fetcher import DataFetcher
 from backtest.strategies import (
     MovingAverageCross, MomentumStrategy, BuyAndHold,
     BollingerBands, RSIStrategy, MACDStrategy, VolumeBreakout, ChanStrategy,
+    DonchianBreakout, KDJStrategy, BollingerBreakout, DualThrustStrategy,
+    ZScoreReversion, KeltnerChannel, MACDRSIStrategy, TurtleATR,
 )
 from backtest.engine import BacktestEngine
 from backtest.factors import FactorStrategy
@@ -117,6 +119,17 @@ def api_backtest():
                 trades.append(item)
 
         dates = [d.strftime('%Y-%m-%d') for d in equity.index]
+
+        # 基准与超额收益（买入持有对比）
+        try:
+            strat_total = float(equity.iloc[-1] / equity.iloc[0] - 1.0)
+            bench_total = float(benchmark.iloc[-1] / benchmark.iloc[0] - 1.0)
+            metrics['基准收益率'] = f'{bench_total:.2%}'
+            metrics['超额收益'] = f'{strat_total - bench_total:.2%}'
+        except Exception:
+            pass
+
+        kline = _build_kline(df)
         result = {
             'success': True,
             'strategy_name': strategy.name,
@@ -151,6 +164,7 @@ def api_backtest():
                 'kurtosis': round(float(daily_ret.kurtosis()), 2),
             },
             'trades': trades,
+            'kline': kline,
             'diagnostics': getattr(engine, 'skipped', None) or getattr(engine, 'reject_stats', {}) or {},
             'data_info': {
                 'total_rows': len(df),
@@ -164,6 +178,29 @@ def api_backtest():
         import traceback
         traceback.print_exc()
         return jsonify({'success': False, 'error': str(e)}), 400
+
+
+def _build_kline(df):
+    """K 线 + 成交量 + 均线序列（供前端蜡烛图与买卖点标注使用）"""
+    dates = [str(d)[:10] for d in pd.to_datetime(df['date'])]
+    close = df['close'].astype(float)
+
+    def col(name):
+        return [round(float(x), 2) for x in df[name].astype(float)]
+
+    vol = pd.to_numeric(df['volume'], errors='coerce').fillna(0.0)
+    out = {
+        'dates': dates,
+        'open': col('open'),
+        'high': col('high'),
+        'low': col('low'),
+        'close': col('close'),
+        'volume': [int(x) if abs(x) >= 1 else round(float(x), 2) for x in vol],
+    }
+    for w in (5, 10, 20, 60):
+        ma = close.rolling(w).mean()
+        out[f'ma{w}'] = [None if pd.isna(x) else round(float(x), 2) for x in ma]
+    return out
 
 
 def _fetch_data(config):
@@ -211,6 +248,40 @@ def _create_strategy(key, params):
             bottom_pct=params.get('bottom_pct', 0.2)),
         'chan': lambda: ChanStrategy(holding=int(params.get('holding', 20)),
                                      warmup=int(params.get('warmup', 60))),
+        'donchian': lambda: DonchianBreakout(
+            entry_window=int(params.get('entry_window', 20)),
+            exit_window=int(params.get('exit_window', 10))),
+        'kdj': lambda: KDJStrategy(
+            n=int(params.get('n', 9)),
+            k_smooth=int(params.get('k_smooth', 3)),
+            d_smooth=int(params.get('d_smooth', 3))),
+        'bollinger_breakout': lambda: BollingerBreakout(
+            window=int(params.get('window', 20)),
+            num_std=float(params.get('num_std', 2.0))),
+        'dual_thrust': lambda: DualThrustStrategy(
+            lookback=int(params.get('lookback', 4)),
+            k1=float(params.get('k1', 0.25)),
+            k2=float(params.get('k2', 0.25))),
+        'zscore': lambda: ZScoreReversion(
+            window=int(params.get('window', 20)),
+            entry_z=float(params.get('entry_z', 1.5)),
+            exit_z=float(params.get('exit_z', 1.0))),
+        'keltner': lambda: KeltnerChannel(
+            ema_window=int(params.get('ema_window', 20)),
+            atr_window=int(params.get('atr_window', 10)),
+            mult=float(params.get('mult', 2.0))),
+        'macd_rsi': lambda: MACDRSIStrategy(
+            fast=int(params.get('fast', 12)),
+            slow=int(params.get('slow', 26)),
+            signal=int(params.get('signal', 9)),
+            rsi_period=int(params.get('rsi_period', 14)),
+            rsi_buy_cap=float(params.get('rsi_buy_cap', 60)),
+            rsi_sell=float(params.get('rsi_sell', 80))),
+        'turtle': lambda: TurtleATR(
+            entry=int(params.get('entry', 20)),
+            exit_window=int(params.get('exit_window', 10)),
+            atr_period=int(params.get('atr_period', 14)),
+            atr_mult=float(params.get('atr_mult', 2.0))),
         'buy_hold': lambda: BuyAndHold(),
     }
     return mapping.get(key, mapping['buy_hold'])()

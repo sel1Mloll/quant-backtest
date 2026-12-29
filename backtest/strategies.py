@@ -302,3 +302,265 @@ class ChanStrategy(BaseStrategy):
         return signals
 
 
+
+
+# ---------------------------------------------------------------------------
+# 扩展策略集：趋势突破 / 通道 / 摆动指标 / 均值回归 / 量价共振
+# 信号语义统一为 1=转持有、-1=转空仓、0=保持（与引擎 state ffill 一致）
+# ---------------------------------------------------------------------------
+
+def _atr(data: pd.DataFrame, period: int = 14) -> pd.Series:
+    """平均真实波幅 ATR（简单移动平均口径）"""
+    high, low, close = data["high"], data["low"], data["close"]
+    prev_close = close.shift(1)
+    tr = pd.concat([
+        high - low,
+        (high - prev_close).abs(),
+        (low - prev_close).abs(),
+    ], axis=1).max(axis=1)
+    return tr.rolling(window=period).mean()
+
+
+def _edge(raw: pd.Series) -> pd.Series:
+    """把持续状态序列（1/-1/0）压缩成只保留变化点的信号序列"""
+    raw = raw.fillna(0).astype(int)
+    changed = raw != raw.shift(1).fillna(0)
+    return raw.where(changed, 0)
+
+
+class DonchianBreakout(BaseStrategy):
+    """唐奇安通道突破（海龟趋势，日线近似）
+
+    盘中最高价突破前 N 日最高价买入；收盘跌破前 M 日最低价卖出。
+    """
+
+    def __init__(self, entry_window: int = 20, exit_window: int = 10):
+        super().__init__(name=f"Donchian({entry_window},{exit_window})")
+        self.entry_window = int(entry_window)
+        self.exit_window = int(exit_window)
+
+    def generate_signals(self, data: pd.DataFrame) -> pd.Series:
+        high, low, close = data["high"], data["low"], data["close"]
+        upper = high.rolling(self.entry_window).max().shift(1)
+        lower = low.rolling(self.exit_window).min().shift(1)
+        raw = pd.Series(0, index=data.index)
+        raw[(high > upper) & upper.notna()] = 1
+        raw[(close < lower) & lower.notna()] = -1
+        return _edge(raw)
+
+
+class KDJStrategy(BaseStrategy):
+    """KDJ 摆动指标策略
+
+    K 在低位上穿 D（低位金叉）买入；K 在高位下穿 D（高位死叉）卖出。
+    """
+
+    def __init__(self, n: int = 9, k_smooth: int = 3, d_smooth: int = 3,
+                 low_zone: float = 50.0, high_zone: float = 50.0):
+        super().__init__(name=f"KDJ({n},{k_smooth},{d_smooth})")
+        self.n = int(n)
+        self.k_smooth = int(k_smooth)
+        self.d_smooth = int(d_smooth)
+        self.low_zone = float(low_zone)
+        self.high_zone = float(high_zone)
+
+    def generate_signals(self, data: pd.DataFrame) -> pd.Series:
+        high, low, close = data["high"], data["low"], data["close"]
+        llv = low.rolling(self.n).min()
+        hhv = high.rolling(self.n).max()
+        rsv = (close - llv) / (hhv - llv).replace(0, np.nan) * 100.0
+        k = rsv.ewm(alpha=1.0 / self.k_smooth, adjust=False).mean()
+        d = k.ewm(alpha=1.0 / self.d_smooth, adjust=False).mean()
+        signals = pd.Series(0, index=data.index)
+        golden = (k > d) & (k.shift(1) <= d.shift(1))
+        dead = (k < d) & (k.shift(1) >= d.shift(1))
+        signals[golden & (k <= self.low_zone)] = 1
+        signals[dead & (k >= self.high_zone)] = -1
+        return signals
+
+
+class BollingerBreakout(BaseStrategy):
+    """布林带突破（趋势版）
+
+    收盘上穿上轨买入；收盘跌破中轨卖出。与布林带均值回归相反，
+    适用于单边趋势行情。
+    """
+
+    def __init__(self, window: int = 20, num_std: float = 2.0):
+        super().__init__(name=f"BBBreakout({window},{num_std})")
+        self.window = int(window)
+        self.num_std = float(num_std)
+
+    def generate_signals(self, data: pd.DataFrame) -> pd.Series:
+        close = data["close"]
+        ma = close.rolling(self.window).mean()
+        std = close.rolling(self.window).std()
+        upper = ma + self.num_std * std
+        raw = pd.Series(0, index=data.index)
+        raw[(close > upper) & (close.shift(1) <= upper.shift(1))] = 1
+        raw[(close < ma) & (close.shift(1) >= ma.shift(1))] = -1
+        return _edge(raw)
+
+
+class DualThrustStrategy(BaseStrategy):
+    """Dual Thrust 区间突破策略
+
+    以前 N 根 K 线构造波幅区间：震荡幅度 = max(HHV(H,n)-LC, HC-LLV(L,n))，
+    当日开盘价上下各加减 k1/k2 倍区间得到上下轨：突破上轨买入、跌破下轨卖出。
+    经典阈值为 0.5；日线常有跳空时 0.5 会长时间不触发，默认取 0.25。
+    """
+
+    def __init__(self, lookback: int = 4, k1: float = 0.25, k2: float = 0.25):
+        super().__init__(name=f"DualThrust({lookback},{k1},{k2})")
+        self.lookback = int(lookback)
+        self.k1 = float(k1)
+        self.k2 = float(k2)
+
+    def generate_signals(self, data: pd.DataFrame) -> pd.Series:
+        high, low, close, open_ = data["high"], data["low"], data["close"], data["open"]
+        hh = high.rolling(self.lookback).max().shift(1)
+        lc = low.rolling(self.lookback).min().shift(1)
+        hc = close.rolling(self.lookback).max().shift(1)
+        ll = low.rolling(self.lookback).min().shift(1)
+        rng = pd.concat([hh - lc, hc - ll], axis=1).max(axis=1)
+        upper = open_ + self.k1 * rng
+        lower = open_ - self.k2 * rng
+        raw = pd.Series(0, index=data.index)
+        raw[(close > upper) & rng.notna()] = 1
+        raw[(close < lower) & rng.notna()] = -1
+        return _edge(raw)
+
+
+class ZScoreReversion(BaseStrategy):
+    """Z-Score 均值回归
+
+    z = (close - MA) / STD，z 低于 -entry 买入，回到 +exit 上方卖出。
+    """
+
+    def __init__(self, window: int = 20, entry_z: float = 2.0, exit_z: float = 1.5):
+        super().__init__(name=f"ZScore({window},{entry_z},{exit_z})")
+        self.window = int(window)
+        self.entry_z = float(entry_z)
+        self.exit_z = float(exit_z)
+
+    def generate_signals(self, data: pd.DataFrame) -> pd.Series:
+        close = data["close"]
+        ma = close.rolling(self.window).mean()
+        std = close.rolling(self.window).std().replace(0, np.nan)
+        z = (close - ma) / std
+        raw = pd.Series(0, index=data.index)
+        raw[(z <= -abs(self.entry_z))] = 1
+        raw[(z >= abs(self.exit_z))] = -1
+        return _edge(raw)
+
+
+class KeltnerChannel(BaseStrategy):
+    """肯特纳通道突破
+
+    中轨为 EMA，上下轨为中轨 ± mult × ATR；收盘上穿上轨买入，
+    跌破中轨卖出（趋势跟随）。
+    """
+
+    def __init__(self, ema_window: int = 20, atr_window: int = 10, mult: float = 2.0):
+        super().__init__(name=f"Keltner({ema_window},{atr_window},{mult})")
+        self.ema_window = int(ema_window)
+        self.atr_window = int(atr_window)
+        self.mult = float(mult)
+
+    def generate_signals(self, data: pd.DataFrame) -> pd.Series:
+        close = data["close"]
+        mid = close.ewm(span=self.ema_window, adjust=False).mean()
+        atr = _atr(data, self.atr_window)
+        upper = mid + self.mult * atr
+        raw = pd.Series(0, index=data.index)
+        raw[(close > upper) & (close.shift(1) <= upper.shift(1))] = 1
+        raw[(close < mid) & (close.shift(1) >= mid.shift(1))] = -1
+        return _edge(raw)
+
+
+class MACDRSIStrategy(BaseStrategy):
+    """MACD + RSI 共振
+
+    买入：DIF 上穿 DEA 且 RSI 未超买（< rsi_buy_cap），避免追高；
+    卖出：DIF 下穿 DEA，或 RSI 进入超买区（>= rsi_sell）。
+    """
+
+    def __init__(self, fast: int = 12, slow: int = 26, signal: int = 9,
+                 rsi_period: int = 14, rsi_buy_cap: float = 60.0,
+                 rsi_sell: float = 80.0):
+        super().__init__(name=f"MACD-RSI({fast},{slow},{signal})")
+        self.fast = int(fast)
+        self.slow = int(slow)
+        self.signal = int(signal)
+        self.rsi_period = int(rsi_period)
+        self.rsi_buy_cap = float(rsi_buy_cap)
+        self.rsi_sell = float(rsi_sell)
+
+    def _rsi(self, close: pd.Series) -> pd.Series:
+        delta = close.diff()
+        gain = delta.clip(lower=0)
+        loss = (-delta).clip(lower=0)
+        avg_gain = gain.rolling(self.rsi_period).mean()
+        avg_loss = loss.rolling(self.rsi_period).mean()
+        rs = avg_gain / avg_loss.replace(0, np.nan)
+        return 100 - 100 / (1 + rs)
+
+    def generate_signals(self, data: pd.DataFrame) -> pd.Series:
+        close = data["close"]
+        ema_fast = close.ewm(span=self.fast, adjust=False).mean()
+        ema_slow = close.ewm(span=self.slow, adjust=False).mean()
+        dif = ema_fast - ema_slow
+        dea = dif.ewm(span=self.signal, adjust=False).mean()
+        rsi = self._rsi(close)
+        signals = pd.Series(0, index=data.index)
+        golden = (dif > dea) & (dif.shift(1) <= dea.shift(1))
+        dead = (dif < dea) & (dif.shift(1) >= dea.shift(1))
+        signals[golden & (rsi < self.rsi_buy_cap)] = 1
+        signals[dead] = -1
+        signals[(rsi >= self.rsi_sell) & (rsi.shift(1) < self.rsi_sell)] = -1
+        return signals
+
+
+class TurtleATR(BaseStrategy):
+    """海龟交易法（唐奇安通道 + ATR 跟踪止损）
+
+    入场：最高价突破前 entry 日高点；
+    离场：收盘跌破前 exit 日低点，或自买入后的最高收盘价回撤 2×ATR。
+    """
+
+    def __init__(self, entry: int = 20, exit_window: int = 10,
+                 atr_period: int = 14, atr_mult: float = 2.0):
+        super().__init__(name=f"Turtle({entry},{exit_window},{atr_mult}ATR)")
+        self.entry = int(entry)
+        self.exit_window = int(exit_window)
+        self.atr_period = int(atr_period)
+        self.atr_mult = float(atr_mult)
+
+    def generate_signals(self, data: pd.DataFrame) -> pd.Series:
+        high, low, close = data["high"], data["low"], data["close"]
+        upper = high.rolling(self.entry).max().shift(1)
+        lower = low.rolling(self.exit_window).min().shift(1)
+        atr = _atr(data, self.atr_period)
+        signals = pd.Series(0, index=data.index)
+        in_pos = False
+        peak = 0.0
+        for i in range(len(data)):
+            h = high.iloc[i]
+            c = close.iloc[i]
+            a = atr.iloc[i]
+            u = upper.iloc[i]
+            l = lower.iloc[i]
+            if not in_pos:
+                if pd.notna(u) and h > u:
+                    signals.iloc[i] = 1
+                    in_pos = True
+                    peak = c
+            else:
+                peak = max(peak, c)
+                hit_channel = pd.notna(l) and c < l
+                hit_atr = pd.notna(a) and c < peak - self.atr_mult * a
+                if hit_channel or hit_atr:
+                    signals.iloc[i] = -1
+                    in_pos = False
+                    peak = 0.0
+        return signals
