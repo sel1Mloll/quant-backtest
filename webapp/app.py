@@ -42,22 +42,41 @@ def api_backtest():
         risk_cfg = config.get('risk', {})
         risk_manager = _create_risk_manager(risk_cfg)
 
-        engine = BacktestEngine(
-            df, strategy,
-            commission_rate=risk_cfg.get('commission', 0),
-            slippage=risk_cfg.get('slippage', 0),
-            stop_loss=risk_cfg.get('stop_loss', 0),
-            risk_manager=risk_manager,
-            cost_model=CostModel(
-                commission_rate=float(risk_cfg.get('commission', 0) or 0) or 0.0003,
-                slippage=float(risk_cfg.get('slippage', 0) or 0),
-            ),
-            a_share_rules=bool(config.get('a_share_rules', True)),
-            code=config.get('symbol'),
-            fill_mode=config.get('fill_mode', 'next_open'),
-        )
         initial_capital = config.get('initial_capital', 100000)
-        metrics, benchmark = engine.run(initial_capital=initial_capital)
+        cost_model = CostModel(
+            commission_rate=float(risk_cfg.get('commission', 0) or 0) or 0.0003,
+            slippage=float(risk_cfg.get('slippage', 0) or 0),
+        )
+        engine_mode = config.get('engine_mode', 'accounting')
+        if engine_mode == 'order':
+            # 订单簿撮合引擎：涨跌停 / 一字板 / 停牌 / 成交量限制 / T+1 双账本；
+            # 止损止盈为买入成交后挂出的 OCO 保护单（STOP + LIMIT，GTC）
+            from backtest.event_engine import OrderBacktestEngine
+            signals = strategy.generate_signals(df)
+            engine = OrderBacktestEngine(
+                df, signals=signals, initial_capital=float(initial_capital),
+                cost_model=cost_model, code=config.get('symbol'),
+                a_share_rules=bool(config.get('a_share_rules', True)),
+                stop_loss=float(risk_cfg.get('stop_loss', 0) or 0),
+                take_profit=float(risk_cfg.get('take_profit', 0) or 0),
+            )
+            metrics, _eq = engine.run()
+            closes = df['close'].astype(float).values
+            bench_idx = pd.to_datetime(df['date'])
+            benchmark = pd.Series(closes / closes[0] * float(initial_capital), index=bench_idx)
+        else:
+            engine = BacktestEngine(
+                df, strategy,
+                commission_rate=risk_cfg.get('commission', 0),
+                slippage=risk_cfg.get('slippage', 0),
+                stop_loss=risk_cfg.get('stop_loss', 0),
+                risk_manager=risk_manager,
+                cost_model=cost_model,
+                a_share_rules=bool(config.get('a_share_rules', True)),
+                code=config.get('symbol'),
+                fill_mode=config.get('fill_mode', 'next_open'),
+            )
+            metrics, benchmark = engine.run(initial_capital=initial_capital)
 
         equity = engine.equity_curve
         trades_df = engine.get_trade_log()
@@ -83,11 +102,11 @@ def api_backtest():
         trades = []
         if len(trades_df) > 0:
             for _, row in trades_df.iterrows():
-                d = row.iloc[0]
+                d = row['日期'] if '日期' in trades_df.columns else row.iloc[0]
                 item = {
                     'date': d.strftime('%Y-%m-%d') if hasattr(d, 'strftime') else str(d),
-                    'action': str(row.iloc[1]),
-                    'price': round(float(row.iloc[2]), 2),
+                    'action': str(row['操作']) if '操作' in trades_df.columns else str(row.iloc[1]),
+                    'price': round(float(row['价格'] if '价格' in trades_df.columns else row.iloc[2]), 2),
                 }
                 for col, key in (('股数', 'shares'), ('金额', 'amount'), ('费用', 'fee'),
                                  ('盈亏', 'pnl'), ('原因', 'reason')):
@@ -132,7 +151,7 @@ def api_backtest():
                 'kurtosis': round(float(daily_ret.kurtosis()), 2),
             },
             'trades': trades,
-            'diagnostics': getattr(engine, 'skipped', {}) or {},
+            'diagnostics': getattr(engine, 'skipped', None) or getattr(engine, 'reject_stats', {}) or {},
             'data_info': {
                 'total_rows': len(df),
                 'start_date': str(df['date'].iloc[0].date()),

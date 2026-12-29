@@ -102,6 +102,8 @@ body{font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;background
       <div class="fg">
         <label>止损比例（0=不启用）</label>
         <input id="r-stoploss" type="number" value="0" min="0" max="0.5" step="0.01">
+        <label>止盈比例（订单簿引擎生效，0=不启用）</label>
+        <input id="r-takeprofit" type="number" value="0" min="0" max="5" step="0.05">
       </div>
       <div class="fg">
         <label>仓位管理</label>
@@ -134,6 +136,13 @@ body{font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;background
       </div>
       <div id="r-gp-fields" style="display:none">
         <div class="fg"><label>单边成本 bps（默认 5）</label><input id="r-fee_bps" type="number" value="5" min="0" max="100" step="1"></div>
+      </div>
+      <div class="fg">
+        <label>撮合引擎</label>
+        <select id="r-engine-mode">
+          <option value="accounting">记账撮合（旧版，次日开盘固定价）</option>
+          <option value="order">订单簿撮合（涨跌停/成交量限制/T+1/止损止盈OCO）</option>
+        </select>
       </div>
       <div class="fg">
         <label>成交模式</label>
@@ -218,11 +227,11 @@ async function runBacktest(){
   const body={
     data_source:vs('ds-source'),symbol:vs('ds-symbol'),
     initial_capital:v('ds-capital'),strategy:sk,params:params,
-    risk:{commission:v('r-commission'),slippage:v('r-slippage'),stop_loss:v('r-stoploss'),
+    risk:{commission:v('r-commission'),slippage:v('r-slippage'),stop_loss:v('r-stoploss'),take_profit:v('r-takeprofit'),
       sizing:vs('r-sizing'),fraction:v('r-fraction'),win_rate:v('r-winrate'),
       avg_win:v('r-avgwin'),avg_loss:v('r-avgloss'),half_kelly:vs('r-halfkelly')==='true',
       target_vol:v('r-targetvol'),vol_window:v('r-volwindow'),fee_bps:v('r-fee_bps')},
-    fill_mode:vs('r-fill-mode')
+    fill_mode:vs('r-fill-mode'),engine_mode:vs('r-engine-mode')
   };
   try{
     const res=await fetch('/api/backtest',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});

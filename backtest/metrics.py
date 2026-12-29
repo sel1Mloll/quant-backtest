@@ -376,3 +376,153 @@ def plot_results(equity_curve, benchmark=None, strategy_name="策略", save_path
         plt.savefig(save_path, dpi=180, bbox_inches="tight")
         print(f"图表已保存到: {save_path}")
     plt.show()
+
+
+# ---------------------------------------------------------------------------
+# 扩展绩效分析（对标 pyfolio / quantstats 的常用报表，全部纯 pandas 实现）
+# ---------------------------------------------------------------------------
+def monthly_returns_table(equity_curve) -> pd.DataFrame:
+    """按月收益矩阵：行=年份，列=1..12，另加「全年」列。
+
+    先算日收益再按年月复利汇总，避免 resample 别名在 pandas 不同版本间的差异。
+    """
+    eq = pd.Series(equity_curve).dropna().copy()
+    if len(eq) < 2:
+        return pd.DataFrame()
+    eq.index = pd.to_datetime(eq.index)
+    ret = eq.pct_change().fillna(0.0)
+    frame = pd.DataFrame({"ret": ret.values}, index=eq.index)
+    frame["year"] = frame.index.year
+    frame["month"] = frame.index.month
+    monthly = (1.0 + frame["ret"]).groupby([frame["year"], frame["month"]]).prod() - 1.0
+    table = monthly.unstack()
+    table.columns = [f"{int(m)}月" for m in table.columns]
+    for m in range(1, 13):
+        col = f"{m}月"
+        if col not in table.columns:
+            table[col] = np.nan
+    table = table[[f"{m}月" for m in range(1, 13)]]
+    yearly = (1.0 + frame["ret"]).groupby(frame["year"]).prod() - 1.0
+    table["全年"] = yearly
+    return table.sort_index()
+
+
+def drawdown_details(equity_curve) -> dict:
+    """最大回撤区间与水下时间统计。
+
+    返回：最大回撤、峰值日、谷底日、修复日（若未修复则 None）、
+    最长水下天数（bar 数）、平均回撤深度、回撤次数。
+    """
+    eq = pd.Series(equity_curve).dropna().copy()
+    out = {
+        "最大回撤": 0.0, "峰值日": None, "谷底日": None, "修复日": None,
+        "最长水下天数": 0, "平均回撤深度": 0.0, "回撤次数": 0,
+    }
+    if len(eq) < 2:
+        return out
+    eq.index = pd.to_datetime(eq.index)
+    cummax = eq.cummax()
+    dd = eq / cummax - 1.0
+    if dd.min() >= 0:
+        return out
+    trough = dd.idxmin()
+    peak = eq.loc[:trough].idxmax()
+    peak_val = float(eq.loc[peak])
+    after = eq.loc[trough:]
+    recovered = after[after >= peak_val]
+    recovery = recovered.index[0] if len(recovered) else None
+
+    # 水下区间统计：dd < 0 的连续段
+    underwater = (dd < 0).values
+    longest = cur = 0
+    segments = 0
+    prev = False
+    for flag in underwater:
+        if flag:
+            cur += 1
+            longest = max(longest, cur)
+        else:
+            cur = 0
+        if flag and not prev:
+            segments += 1
+        prev = flag
+
+    out.update({
+        "最大回撤": float(dd.min()),
+        "峰值日": peak,
+        "谷底日": trough,
+        "修复日": recovery,
+        "最长水下天数": int(longest),
+        "平均回撤深度": float(dd[dd < 0].mean()) if segments else 0.0,
+        "回撤次数": int(segments),
+    })
+    return out
+
+
+def rolling_sharpe(equity_curve, window: int = 60, periods_per_year: float = 243.0,
+                   risk_free_rate: float = 0.02) -> pd.Series:
+    """滚动窗口年化夏普序列（窗口内日超额均值 / 日波动 × sqrt(ppy)）"""
+    eq = pd.Series(equity_curve).dropna()
+    if len(eq) < 3:
+        return pd.Series(dtype=float)
+    ret = eq.pct_change().dropna()
+    rf_daily = risk_free_rate / periods_per_year
+    roll_mean = ret.rolling(int(window), min_periods=max(5, int(window) // 3)).mean()
+    roll_std = ret.rolling(int(window), min_periods=max(5, int(window) // 3)).std()
+    sharpe = (roll_mean - rf_daily) / roll_std.replace(0, np.nan) * np.sqrt(periods_per_year)
+    return sharpe.dropna()
+
+
+def bootstrap_sharpe_ci(returns, n_boot: int = 1000, ci: float = 0.95,
+                        periods_per_year: float = 243.0,
+                        risk_free_rate: float = 0.0, seed: int = 42) -> dict:
+    """对日收益做 block bootstrap，给出年化夏普的置信区间。
+
+    单段回测的夏普点估计很容易被样本长度「抬起来」；这里重采样给出区间，
+    若下界 <= 0 说明「正夏普」并不稳健。
+    """
+    r = pd.Series(returns).dropna().astype(float).values
+    n = len(r)
+    if n < 10:
+        return {"sharpe": float("nan"), "low": float("nan"), "high": float("nan"),
+                "p_positive": float("nan"), "n_boot": int(n_boot), "n_obs": int(n)}
+    rf_daily = risk_free_rate / periods_per_year
+    rng = np.random.default_rng(seed)
+    sharpes = []
+    for _ in range(int(n_boot)):
+        idx = rng.integers(0, n, n)
+        sample = r[idx]
+        sd = sample.std(ddof=1)
+        if sd > 0:
+            sharpes.append((sample.mean() - rf_daily) / sd * np.sqrt(periods_per_year))
+    if not sharpes:
+        return {"sharpe": float("nan"), "low": float("nan"), "high": float("nan"),
+                "p_positive": float("nan"), "n_boot": int(n_boot), "n_obs": int(n)}
+    arr = np.asarray(sharpes)
+    alpha = (1.0 - float(ci)) / 2.0
+    return {
+        "sharpe": float((r.mean() - rf_daily) / r.std(ddof=1) * np.sqrt(periods_per_year)),
+        "low": float(np.quantile(arr, alpha)),
+        "high": float(np.quantile(arr, 1.0 - alpha)),
+        "p_positive": float((arr > 0).mean()),
+        "n_boot": int(len(arr)),
+        "n_obs": int(n),
+    }
+
+
+def turnover_stats(trades: pd.DataFrame, avg_equity: float = None) -> dict:
+    """换手率与交易成本拆解（需要交易明细含 金额 / 费用 列）"""
+    out = {}
+    if trades is None or len(trades) == 0 or "金额" not in trades.columns:
+        return out
+    amounts = pd.to_numeric(trades["金额"], errors="coerce").fillna(0.0)
+    fees = pd.to_numeric(trades.get("费用", 0), errors="coerce").fillna(0.0)
+    buys = amounts[trades.get("操作") == "买入"].sum()
+    sells = amounts[trades.get("操作") == "卖出"].sum()
+    out["买入总额"] = float(buys)
+    out["卖出总额"] = float(sells)
+    out["总成交额"] = float(amounts.sum())
+    out["总费用"] = float(fees.sum())
+    if avg_equity and avg_equity > 0:
+        out["双边换手倍数"] = float(amounts.sum() / avg_equity)
+    return out
