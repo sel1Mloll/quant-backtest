@@ -22,6 +22,11 @@ from .strategies import (
 from .metrics import calculate_metrics
 from .data_fetcher import DataFetcher
 from .factors import FactorEngine, FactorStrategy
-from .risk_manager import BasePositionSizer, FixedRatioSizer, KellySizer
+from .risk_manager import BasePositionSizer, FixedRatioSizer, KellySizer, VolTargetSizer, GPSmoothSizer
+from .cost_model import CostModel
+from .a_share import price_limit_pct, board_of
+from .validation import deflated_sharpe_ratio, cscv_pbo, purged_walk_forward, causality_audit
+from .engine_multi import MultiAssetBacktestEngine
+from .pit_guard import OutOfRangeError, check_dataframe_ceiling
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"

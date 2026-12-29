@@ -37,7 +37,7 @@ body{font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;background
 .kpi-card{background:var(--bg2);border:1px solid var(--border);border-radius:6px;padding:14px 16px}
 .kpi-card .k-label{font-size:11px;color:var(--text2);margin-bottom:4px}
 .kpi-card .k-value{font-size:20px;font-weight:700}
-.pos{color:var(--green)}.neg{color:var(--red)}.neu{color:var(--accent)}
+.pos{color:var(--red)}.neg{color:var(--green)}.neu{color:var(--accent)}
 .chart-box{background:var(--bg2);border:1px solid var(--border);border-radius:6px;padding:16px;margin-bottom:16px}
 .chart-box h3{font-size:13px;color:var(--text2);margin-bottom:10px;font-weight:500}
 .chart-row{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:16px}
@@ -326,14 +326,14 @@ function renderHeatmap(mr){
     tooltip:{backgroundColor:'#1a2740',borderColor:'#1e3048',textStyle:{color:'#e2e8f0'},
       formatter:function(p){
         if(!p.data||p.data[2]==null)return '';
-        var c=p.data[2]>=0?'#00c853':'#ff1744';
+        var c=p.data[2]>=0?'#ff1744':'#00c853';
         return yrs[p.data[1]]+' '+months[p.data[0]]+'<br>收益: <b style="color:'+c+'">'+(p.data[2]*100).toFixed(2)+'%</b>';
       }},
     grid:{left:60,right:20,top:10,bottom:50},
     xAxis:{type:'category',data:months,splitArea:{show:true},axisLabel:{color:'#556677',fontSize:10}},
     yAxis:{type:'category',data:yrs,splitArea:{show:true},axisLabel:{color:'#556677',fontSize:11}},
     visualMap:{min:-maxV,max:maxV,calculable:true,orient:'horizontal',left:'center',bottom:0,
-      inRange:{color:['#ff1744','#162031','#00c853']},textStyle:{color:'#8899aa'},itemWidth:12,itemHeight:100},
+      inRange:{color:['#00c853','#162031','#ff1744']},textStyle:{color:'#8899aa'},itemWidth:12,itemHeight:100},
     series:[{type:'heatmap',data:data,
       label:{show:true,fontSize:10,color:'#e2e8f0',formatter:function(p){return p.data[2]!=null?(p.data[2]*100).toFixed(1)+'%':''}},
       emphasis:{itemStyle:{shadowBlur:6,shadowColor:'rgba(0,0,0,.5)'}}}]
@@ -346,7 +346,7 @@ function renderDist(dist){
   charts.dist=echarts.init(document.getElementById('c-dist'));
   var mean=dist.mean,std=dist.std,bins=dist.bins,counts=dist.counts;
   var gauss=bins.map(function(x){var z=(x-mean)/std;return Math.exp(-0.5*z*z)/(std*Math.sqrt(2*Math.PI))});
-  var colors=counts.map(function(_,i){return bins[i]>=0?'#00c853':'#ff1744'});
+  var colors=counts.map(function(_,i){return bins[i]>=0?'#ff1744':'#00c853'});
   var opt={
     backgroundColor:'transparent',textStyle:{color:'#8899aa',fontFamily:'Microsoft YaHei'},
     title:{text:'均值: '+mean.toFixed(4)+'  标准差: '+std.toFixed(4)+'  偏度: '+dist.skew+'  峰度: '+dist.kurtosis,

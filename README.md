@@ -6,10 +6,12 @@
 
 - 通过 AkShare / 腾讯接口获取 A 股历史行情数据
 - 内置 8 种交易策略：双均线交叉、布林带、RSI、MACD、成交量突破、动量、多因子、**缠论买点**
-- 支持仓位管理：固定比例、凯利公式
-- 支持佣金、滑点、止损等风控设置
-- 计算夏普比率、索提诺比率、最大回撤、Calmar 比率等专业指标
-- 交互式 Web 仪表盘：净值曲线、回撤、滚动夏普、月度热力图、收益分布
+- **A股真实成交模拟**：T 日收盘信号 → T+1 开盘成交；佣金（万三，最低 5 元）、印花税（卖出 0.05%）、过户费（双边）、滑点；涨跌停买不进/卖不出、停牌、整手 100 股、T+1
+- 支持仓位管理：固定比例、凯利公式、**波动率目标**、**Gârleanu-Pedersen 平滑调仓**
+- **防过拟合验证**：DSR 缩水夏普、参数高原、CSCV/PBO、Purged Walk-Forward、因果性审计、PIT 日期护栏
+- **组合层**：多标的记账引擎、A股 ETF 双动量轮动、波动率管理核心、HRP 风险平价
+- 计算标准夏普 / 索提诺、最大回撤、Calmar 比率、单笔胜率 / 盈亏比 / 最大连亏
+- 交互式 Web 仪表盘：净值曲线、回撤、滚动夏普、月度热力图、收益分布（红涨绿跌）
 
 ## 快速开始
 
@@ -27,6 +29,16 @@ python webapp/app.py
 ```
 
 Windows 用户也可以双击 `webapp/run.bat` 一键启动 Web 界面。
+
+```bash
+# 4. 防过拟合验证报告（参数高原 / Walk-Forward / PBO / DSR / 因果审计）
+python scripts/run_validation.py                # 内置样本数据
+python scripts/run_validation.py --symbol 600519  # 真实数据
+
+# 5. ETF 组合回测（双动量 / 波动率管理核心 / HRP）
+python scripts/run_etf_backtest.py              # 合成 ETF 数据离线演示
+python scripts/run_etf_backtest.py --real       # 腾讯接口真实 ETF 数据
+```
 
 ## 缠论买点统计回测
 
@@ -47,25 +59,54 @@ python -m backtest.chan_backtest --out outputs/chan.json   # 保存逐笔明细
 ```
 quant-backtest/
 ├── backtest/
-│   ├── engine.py          # 回测引擎
+│   ├── engine.py          # 单标的回测引擎（close 向量化 / next_open A股记账两模式）
+│   ├── cost_model.py      # A股成本模型：佣金(最低5元)+印花税(卖)+过户费+滑点
+│   ├── a_share.py         # A股规则：涨跌停价/停牌/整手/T+1
 │   ├── strategies.py      # 交易策略
 │   ├── chan_engine.py     # 缠论108课核心（包含处理→分型→笔→线段→中枢→背驰→买卖点）
 │   ├── chan_backtest.py   # 缠论买点 walk-forward 统计回测
 │   ├── factors.py         # 多因子打分
-│   ├── risk_manager.py    # 仓位管理
+│   ├── risk_manager.py    # 仓位管理（固定/凯利/波动率目标/GP平滑）
+│   ├── rebalancer.py      # Gârleanu-Pedersen (2013) 平滑调仓闭式解
+│   ├── portfolio.py       # HRP 层次风险平价权重
+│   ├── etf_strategies.py  # A股 ETF：双动量 / 波动率管理核心 / HRP
+│   ├── engine_multi.py    # 多标的组合记账引擎
+│   ├── validation.py      # DSR / 参数高原 / CSCV-PBO / Purged WF / 因果审计
+│   ├── pit_guard.py       # PIT 日期上限护栏 + 文件指纹
 │   ├── data_fetcher.py    # 数据获取
 │   ├── metrics.py         # 绩效评估与绘图
 │   └── sample_data.csv    # 内置样本数据
+├── scripts/
+│   ├── run_validation.py  # 防过拟合验证报告生成器
+│   └── run_etf_backtest.py# ETF 组合回测
 ├── webapp/
 │   ├── app.py             # Flask 后端 API
 │   ├── templates/
 │   │   └── index.html     # 前端仪表盘
 │   └── run.bat            # Windows 一键启动
-├── tests/                 # 单元测试
+├── tests/                 # 单元测试（119 项）
 ├── outputs/               # 输出图表与交易记录
 ├── main.py                # 命令行入口
 └── requirements.txt       # 依赖清单
 ```
+
+## A股成交模型与成本（P1）
+
+`BacktestEngine` 有两种成交模式：
+
+| 模式 | 说明 | 何时启用 |
+|---|---|---|
+| `close` | 旧版向量化：T 日收盘出信号、按 T 日收盘价成交（偏乐观，仅版本对比 / 老单测兼容） | 默认 |
+| `next_open` | 记账式：T 日收盘信号 → **T+1 开盘成交**，逐日现金/持仓记账 | 传入 `cost_model` 或 `a_share_rules=True` |
+
+记账模式下的 A 股规则与费用：
+- **涨跌停**：主板 10%、创业板/科创板 20%（含科创板 ETF 588xxx）、北交所 30%、ST 5%；涨停开盘买不进、跌停开盘卖不出，顺延次日重试
+- **停牌**：开盘价无效或成交量为 0 当日不成交
+- **整手**：买入向下取整 100 股；清仓可含零股
+- **T+1**：当日买入当日不能卖
+- **费用**：佣金万三、单笔最低 5 元；印花税 0.05% 仅卖出；过户费 0.001% 双边；滑点按比例作用于成交价；均按实际成交金额计算（半仓不再按全仓扣费）
+- **止损**：收盘价较含费成本回撤超过阈值 → 次日开盘卖出；止损后保持空仓，直到出现新买入信号
+- 交易明细含：日期 / 操作 / 价格 / 股数 / 金额 / 费用 / 盈亏 / 原因（信号买入、信号卖出、止损…），并汇总单笔胜率、盈亏比、最大连亏
 
 ## Web 界面
 
@@ -98,13 +139,76 @@ quant-backtest/
 | 指标 | 说明 |
 |------|------|
 | 总收益率 | 回测期间总收益 |
-| 年化收益率 | 按 252 个交易日折算 |
-| 年化波动率 | 收益率标准差 x sqrt(252) |
-| 夏普比率 | (年化收益 - 无风险利率) / 年化波动率 |
-| 索提诺比率 | 仅考虑下行风险的风险调整收益 |
+| 年化收益率 | 几何年化；A股按 243 个交易日折算（`calculate_metrics` 默认 252，引擎传 243） |
+| 年化波动率 | 日收益标准差 × sqrt(243) |
+| 夏普比率 | 标准口径：(日收益均值 − 日无风险利率) / 日收益标准差 × sqrt(243)，无风险利率默认 2%/年 |
+| 索提诺比率 | 分子同夏普；分母改为下行偏差（负收益平方均值的开方） |
 | 最大回撤 | 净值从高点到低点的最大跌幅 |
 | Calmar比率 | 年化收益率 / 最大回撤 |
-| 日胜率 | 正收益天数占比 |
+| 日胜率 | 传入持仓序列时只统计**持仓日**（空仓日不计入）；否则统计全部交易日 |
+| 单笔胜率 / 盈亏比 / 最大连亏 | 由卖出平仓记录的已实现盈亏汇总（记账模式） |
+| 总交易费用 / 交易成本占比 | 实际费用合计 / 初始资金（记账模式） |
+
+## 防过拟合验证（P2）
+
+```python
+from backtest.validation import (
+    deflated_sharpe_ratio, score_parameter_plateau, scan_parameter_plateau,
+    cscv_pbo, purged_walk_forward, causality_audit,
+)
+from backtest.pit_guard import check_dataframe_ceiling, OutOfRangeError
+
+# 1) 缩水夏普：试了 12 次参数、400 个交易日，观测年化夏普 1.2 还有多少可信度
+deflated_sharpe_ratio(1.2, n_obs=400, n_trials=12)   # A股默认 periods_per_year=243
+
+# 2) 参数高原：最优档附近的夏普是否平坦（尖峰=过拟合）
+scan_parameter_plateau(df, factory, {"short_window": [3, 5, 8], "long_window": [15, 20, 30]})
+
+# 3) CSCV / PBO：多个候选策略收益矩阵，PBO 越高越像过拟合
+cscv_pbo(returns_matrix, n_blocks=8, purge_bars=1, embargo_bars=1)
+
+# 4) 训练选参 → 锁死 → 测试验证（带 purge / embargo）
+wf = purged_walk_forward(df, factory, grid, n_splits=4, purge_bars=5, embargo_bars=5)
+
+# 5) 因果性审计：对截断数据重跑，信号前缀必须与全量一致
+causality_audit(MovingAverageCross(5, 20), df)
+
+# 6) PIT 日期护栏：超过上限直接抛异常，不允许当作警告继续
+check_dataframe_ceiling(df, "2024-12-31")
+```
+
+**怎么读结论（重要）**：
+- `walk_forward` 里若 **训练/测试排名相关性为负** 或 **训练前 3 名在测试段全部为负**，说明没有稳定 alpha；事后挑出来「训练测试都稳」的那一档是数据窥探，只能算运气。
+- `DSR` 的 `verdict` 为 `UNRELIABLE_OVERFIT` 时，考虑多次试验后结果不显著。
+- `PBO >= 0.5` 时，样本内选出来的最好策略在样本外有超过一半概率掉到后半段。
+
+## 组合层与 ETF 策略（P3）
+
+| 组件 | 类 / 函数 | 说明 |
+|---|---|---|
+| 波动率目标仓位 | `VolTargetSizer(target_vol=0.20, vol_window=21)` | 权重 = min(1, 目标波动 / 过去 21 日年化波动)，滚动窗口无前视 |
+| GP 平滑调仓 | `GPSmoothSizer(fee_bps_one_way=5)` / `smooth_weights_series` | Gârleanu-Pedersen 闭式解，把 0/1 开关改成渐进加减仓，降低换手成本 |
+| HRP 风险平价 | `compute_hrp_weights(returns_window)` | 层次聚类 + 递归二分逆方差分配，不需要协方差求逆 |
+| ETF 双动量 | `DualMomentumWeights` | 63/126/252 日综合动量排名 + 防守资产绝对动量 + 持有缓冲（keep_rank） |
+| 波动率管理核心 | `VolManagedCoreWeights` | 选最强权益 ETF；超额收益为正才配权益，仓位按波动率缩放，其余配防守 ETF |
+| 多标的引擎 | `MultiAssetBacktestEngine(data_dict, weight_fn, rebalance_every=5)` | T 日收盘目标权重 → T+1 开盘先卖后买；同一套成本与 A 股规则 |
+
+```python
+from backtest.engine_multi import MultiAssetBacktestEngine
+from backtest.etf_strategies import VolManagedCoreWeights, A_SHARE_ETF_LIMITS
+from backtest.cost_model import CostModel
+
+eng = MultiAssetBacktestEngine(
+    {"510300": df300, "510500": df500, "159915": df915, "511010": df_bond},
+    VolManagedCoreWeights(equity_universe=("510300", "510500", "159915"),
+                          defensive_universe=("511010",), cash_proxy="511010"),
+    cost_model=CostModel(), a_share_rules=True,
+    limit_pct_map=A_SHARE_ETF_LIMITS, rebalance_every=5,
+)
+metrics, benchmark = eng.run(100000)
+```
+
+注意：ETF 的 T+0 品种（跨境 / 债券 / 黄金 ETF）在本引擎里统一按 T+1 保守处理；ETF 池代码只是示例，可在参数里替换。
 
 ## 扩展
 

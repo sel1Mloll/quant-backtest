@@ -19,7 +19,8 @@ from backtest.strategies import (
 )
 from backtest.engine import BacktestEngine
 from backtest.factors import FactorStrategy
-from backtest.risk_manager import FixedRatioSizer, KellySizer
+from backtest.risk_manager import FixedRatioSizer, KellySizer, VolTargetSizer, GPSmoothSizer
+from backtest.cost_model import CostModel
 
 app = Flask(__name__)
 
@@ -47,6 +48,13 @@ def api_backtest():
             slippage=risk_cfg.get('slippage', 0),
             stop_loss=risk_cfg.get('stop_loss', 0),
             risk_manager=risk_manager,
+            cost_model=CostModel(
+                commission_rate=float(risk_cfg.get('commission', 0) or 0) or 0.0003,
+                slippage=float(risk_cfg.get('slippage', 0) or 0),
+            ),
+            a_share_rules=bool(config.get('a_share_rules', True)),
+            code=config.get('symbol'),
+            fill_mode=config.get('fill_mode', 'next_open'),
         )
         initial_capital = config.get('initial_capital', 100000)
         metrics, benchmark = engine.run(initial_capital=initial_capital)
@@ -76,11 +84,18 @@ def api_backtest():
         if len(trades_df) > 0:
             for _, row in trades_df.iterrows():
                 d = row.iloc[0]
-                trades.append({
+                item = {
                     'date': d.strftime('%Y-%m-%d') if hasattr(d, 'strftime') else str(d),
                     'action': str(row.iloc[1]),
                     'price': round(float(row.iloc[2]), 2),
-                })
+                }
+                for col, key in (('股数', 'shares'), ('金额', 'amount'), ('费用', 'fee'),
+                                 ('盈亏', 'pnl'), ('原因', 'reason')):
+                    if col in trades_df.columns:
+                        v = row[col]
+                        item[key] = None if (isinstance(v, float) and np.isnan(v)) else (
+                            round(float(v), 2) if isinstance(v, (int, float, np.floating)) else str(v))
+                trades.append(item)
 
         dates = [d.strftime('%Y-%m-%d') for d in equity.index]
         result = {
@@ -191,6 +206,11 @@ def _create_risk_manager(cfg):
             avg_win=cfg.get('avg_win', 0.03),
             avg_loss=cfg.get('avg_loss', 0.02),
             half_kelly=cfg.get('half_kelly', True))
+    elif sizing == 'vol_target':
+        return VolTargetSizer(target_vol=cfg.get('target_vol', 0.20),
+                              vol_window=int(cfg.get('vol_window', 21)))
+    elif sizing == 'gp_smooth':
+        return GPSmoothSizer(fee_bps_one_way=cfg.get('fee_bps', 5.0))
     return None
 
 

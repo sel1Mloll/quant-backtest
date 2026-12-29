@@ -11,7 +11,8 @@ from backtest.strategies import (
 )
 from backtest.engine import BacktestEngine
 from backtest.factors import FactorStrategy
-from backtest.risk_manager import FixedRatioSizer, KellySizer
+from backtest.risk_manager import FixedRatioSizer, KellySizer, VolTargetSizer, GPSmoothSizer
+from backtest.cost_model import CostModel
 
 
 def main():
@@ -24,6 +25,7 @@ def main():
     choice = input("请输入 (1/2): ") or "1"
 
     fetcher = DataFetcher()
+    symbol = None
 
     if choice == "1":
         symbol = input("请输入股票代码（回车默认 600519 贵州茅台）: ") or "600519"
@@ -106,7 +108,9 @@ def main():
     print("    0. 不启用（默认，全仓）")
     print("    1. 固定比例（如 50%）")
     print("    2. 凯利公式")
-    sizing_choice = input("  请选择 (0/1/2): ") or "0"
+    print("    3. 波动率目标（目标波动 / 已实现波动）")
+    print("    4. Gârleanu-Pedersen 平滑调仓（降低换手）")
+    sizing_choice = input("  请选择 (0/1/2/3/4): ") or "0"
 
     risk_manager = None
     if sizing_choice == "1":
@@ -118,6 +122,12 @@ def main():
         al = float(input("    平均亏损率（如 0.02=2%，默认 0.02）: ") or "0.02")
         hk = input("    使用半凯利（y/n，默认 y）: ") or "y"
         risk_manager = KellySizer(win_rate=wr, avg_win=aw, avg_loss=al, half_kelly=(hk.lower() == "y"))
+    elif sizing_choice == "3":
+        tv = float(input("    目标年化波动（如 0.20=20%，默认 0.20）: ") or "0.20")
+        risk_manager = VolTargetSizer(target_vol=tv)
+    elif sizing_choice == "4":
+        fb = float(input("    单边成本 bps（默认 5）: ") or "5")
+        risk_manager = GPSmoothSizer(fee_bps_one_way=fb)
 
     # 4. 运行回测
     print(f"\n运行回测 - 策略: {strategy.name}")
@@ -127,6 +137,12 @@ def main():
         slippage=float(slippage),
         stop_loss=float(stop_loss),
         risk_manager=risk_manager,
+        cost_model=CostModel(
+            commission_rate=float(commission) if float(commission) > 0 else 0.0003,
+            slippage=float(slippage),
+        ),
+        a_share_rules=True,
+        code=symbol,
     )
     metrics, benchmark = engine.run()
 
