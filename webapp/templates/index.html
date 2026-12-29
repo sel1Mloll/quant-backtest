@@ -18,6 +18,19 @@ body{font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;background
 .fg label{display:block;font-size:11px;color:var(--text2);margin-bottom:3px}
 .fg input,.fg select{width:100%;padding:6px 10px;background:var(--bg3);border:1px solid var(--border);border-radius:4px;color:var(--text);font-size:13px;outline:none}
 .fg input:focus,.fg select:focus{border-color:var(--accent)}
+/* 自定义下拉：用 fixed 定位的浮层菜单，避免原生 select 弹层在滚动容器里错位 */
+.csel{position:relative}
+.csel-btn{width:100%;display:flex;align-items:center;justify-content:space-between;gap:6px;padding:6px 10px;background:var(--bg3);border:1px solid var(--border);border-radius:4px;color:var(--text);font-size:13px;font-family:inherit;line-height:20px;outline:none;cursor:pointer;text-align:left}
+.csel-btn:hover{border-color:#2a4060}
+.csel-btn:focus,.csel.open .csel-btn{border-color:var(--accent)}
+.csel-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.csel-arrow{flex:none;font-style:normal;font-size:10px;color:var(--text2);transition:transform .15s}
+.csel.open .csel-arrow{transform:rotate(180deg)}
+.csel-menu{position:fixed;z-index:9999;display:none;background:var(--bg2);border:1px solid var(--border);border-radius:6px;box-shadow:0 10px 30px rgba(0,0,0,.55);overflow-y:auto;padding:4px}
+.csel-menu.open{display:block}
+.csel-item{padding:7px 10px;border-radius:4px;font-size:12.5px;color:var(--text);cursor:pointer;line-height:1.45;white-space:normal}
+.csel-item:hover{background:rgba(41,121,255,.18)}
+.csel-item.active{color:var(--accent);font-weight:600;background:rgba(41,121,255,.10)}
 .fg input[type=number]{-moz-appearance:textfield}
 .fg input::-webkit-outer-spin-button,.fg input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
 .fg-row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
@@ -188,7 +201,103 @@ const SP={
   buy_hold:[]
 };
 let charts={};
+
+// 把侧栏里的原生 <select> 增强为自定义下拉浮层。
+// 原生下拉在 overflow-y:auto 的侧栏里由浏览器/系统画菜单，滚动或窗口缩放时
+// 会整体错位（点开像是往上飘）；这里隐藏原生 select、保留其 value 与 change 事件，
+// 菜单改用 position:fixed 按按钮 getBoundingClientRect 实时定位，空间不足才上翻。
+function enhanceSelects(){
+  var sidebar=document.getElementById('sidebar');
+  function closeAllMenus(){
+    document.querySelectorAll('.csel').forEach(function(w){
+      if(w._close)w._close();
+    });
+  }
+  Array.prototype.forEach.call(document.querySelectorAll('#sidebar select'),function(sel){
+    sel.style.display='none';
+    var wrap=document.createElement('div');
+    wrap.className='csel';
+    var btn=document.createElement('button');
+    btn.type='button';btn.className='csel-btn';
+    var label=document.createElement('span');label.className='csel-label';
+    var arrow=document.createElement('i');arrow.className='csel-arrow';arrow.textContent='▾';
+    btn.appendChild(label);btn.appendChild(arrow);
+    var menu=document.createElement('div');menu.className='csel-menu';
+    wrap.appendChild(btn);wrap.appendChild(menu);
+    sel.parentNode.insertBefore(wrap,sel.nextSibling);
+
+    function syncLabel(){
+      var o=sel.options[sel.selectedIndex];
+      label.textContent=o?o.textContent:'';
+      btn.title=o?o.textContent:'';
+    }
+    function detach(){
+      document.removeEventListener('click',outside,true);
+      document.removeEventListener('keydown',onKey);
+      sidebar.removeEventListener('scroll',closeMenu);
+      window.removeEventListener('resize',closeMenu);
+    }
+    function closeMenu(){
+      wrap.classList.remove('open');
+      menu.classList.remove('open');
+      menu.style.maxHeight='';
+      detach();
+    }
+    wrap._close=closeMenu;
+    function outside(e){if(!wrap.contains(e.target))closeMenu();}
+    function onKey(e){if(e.key==='Escape')closeMenu();}
+    function openMenu(){
+      closeAllMenus();
+      menu.innerHTML='';
+      Array.prototype.forEach.call(sel.options,function(opt){
+        var it=document.createElement('div');
+        it.className='csel-item'+(opt.selected?' active':'');
+        it.textContent=opt.textContent;
+        it.addEventListener('click',function(e){
+          e.stopPropagation();
+          if(sel.value!==opt.value){
+            sel.value=opt.value;
+            syncLabel();
+            sel.dispatchEvent(new Event('change',{bubbles:true}));
+          }
+          closeMenu();
+        });
+        menu.appendChild(it);
+      });
+      wrap.classList.add('open');
+      menu.classList.add('open');
+      menu.style.maxHeight='280px';
+      var r=btn.getBoundingClientRect();
+      var mh=menu.offsetHeight;
+      menu.style.left=r.left+'px';
+      menu.style.width=Math.max(r.width,200)+'px';
+      var spaceBelow=window.innerHeight-r.bottom-8;
+      var spaceAbove=r.top-8;
+      if(mh>spaceBelow&&spaceAbove>spaceBelow){
+        var h=Math.min(mh,Math.max(80,spaceAbove));
+        menu.style.maxHeight=h+'px';
+        menu.style.top=Math.max(4,r.top-h-4)+'px';
+      }else{
+        var h2=Math.min(mh,Math.max(80,spaceBelow));
+        menu.style.maxHeight=h2+'px';
+        menu.style.top=(r.bottom+4)+'px';
+      }
+      document.addEventListener('click',outside,true);
+      document.addEventListener('keydown',onKey);
+      sidebar.addEventListener('scroll',closeMenu,{passive:true});
+      window.addEventListener('resize',closeMenu);
+    }
+    btn.addEventListener('click',function(e){
+      e.stopPropagation();
+      if(wrap.classList.contains('open')){closeMenu();}else{openMenu();}
+    });
+    sel.addEventListener('change',syncLabel);
+    syncLabel();
+  });
+}
+
 document.addEventListener('DOMContentLoaded',()=>{
+  enhanceSelects();
   updateParams();
   document.getElementById('strategy').onchange=updateParams;
   document.getElementById('ds-source').onchange=function(){
