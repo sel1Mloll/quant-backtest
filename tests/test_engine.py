@@ -7,7 +7,7 @@ import pandas as pd
 import numpy as np
 import pytest
 from backtest.engine import BacktestEngine
-from backtest.strategies import BuyAndHold, MovingAverageCross
+from backtest.strategies import BuyAndHold, MovingAverageCross, BaseStrategy
 from backtest.risk_manager import FixedRatioSizer
 
 
@@ -111,3 +111,81 @@ class TestBacktestEngine:
         engine = BacktestEngine(sample_data, BuyAndHold())
         trades = engine.get_trade_log()
         assert isinstance(trades, pd.DataFrame)
+
+    def test_sell_signal_really_exits(self, sample_data):
+        """回归：卖出信号必须真的离场
+
+        旧实现 signals.replace(-1, 0).cumsum() 把 -1 当 0，cumsum 只增不减，
+        第一次买入后永远满仓，所有卖出信号失效。
+        """
+        class FixedSignals(BaseStrategy):
+            def __init__(self):
+                super().__init__("FixedSignals")
+
+            def generate_signals(self, data):
+                s = pd.Series(0, index=data.index)
+                s.iloc[2] = 1    # 第 3 天买入
+                s.iloc[6] = -1   # 第 7 天卖出
+                s.iloc[10] = 1   # 第 11 天再买
+                return s
+
+        data = sample_data.iloc[:15].reset_index(drop=True)
+        engine = BacktestEngine(data, FixedSignals())
+        engine.run()
+        expected = [0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 1]
+        assert engine.positions.tolist() == expected
+
+    def test_sell_signal_reduces_exposure(self, sample_data):
+        """有进有出的策略，持仓占比必须明显低于 100%"""
+        data = sample_data.iloc[:120].reset_index(drop=True)
+        engine = BacktestEngine(data, MovingAverageCross(3, 10))
+        engine.run()
+        assert 0 < engine.positions.mean() < 0.95
+
+    def test_stop_loss_waits_for_next_buy_signal(self):
+        """止损后保持空仓，不自动买回；直到出现新的买入信号才重新进场"""
+        class OneBuy(BaseStrategy):
+            def __init__(self):
+                super().__init__("OneBuy")
+
+            def generate_signals(self, data):
+                s = pd.Series(0, index=data.index)
+                s.iloc[2] = 1     # 第 3 天买入（价格 100）
+                s.iloc[10] = 1    # 第 11 天第二次买入信号
+                return s
+
+        n = 15
+        close = [100.0, 100.0, 100.0] + [90.0 - i for i in range(n - 3)]
+        data = pd.DataFrame({
+            "date": pd.date_range("2024-01-01", periods=n),
+            "open": close, "high": close, "low": close, "close": close,
+            "volume": [100000] * n,
+        })
+        engine = BacktestEngine(data, OneBuy(), stop_loss=0.05)
+        engine.run()
+        pos = engine.positions.tolist()
+        # 第 3 天买入；第 4 天 close=90 < 100*0.95 → 止损离场
+        assert pos[2] == 1 and pos[3] == 0
+        # 之后一直空仓，直到第 11 天新的买入信号
+        assert all(p == 0 for p in pos[4:10]), pos
+        assert pos[10] == 1
+        # 交易记录里出现一次止损卖出
+        trades = engine.get_trade_log()
+        assert (trades["操作"] == "卖出").sum() == 1
+
+    def test_stop_loss_no_reentry_same_downtrend(self, sample_data):
+        """止损后在下跌段不反复买回"""
+        data = sample_data.copy()
+        data.loc[10:, "close"] = data.loc[10, "close"] * 0.5
+        class OneBuy(BaseStrategy):
+            def __init__(self):
+                super().__init__("OneBuy")
+            def generate_signals(self, d):
+                s = pd.Series(0, index=d.index)
+                s.iloc[5] = 1
+                return s
+        engine = BacktestEngine(data, OneBuy(), stop_loss=0.05)
+        engine.run()
+        pos = engine.positions.tolist()
+        assert pos[5] == 1
+        assert all(p == 0 for p in pos[11:]), pos

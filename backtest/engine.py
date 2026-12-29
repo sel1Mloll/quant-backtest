@@ -41,14 +41,22 @@ class BacktestEngine:
         self.equity_curve = None
 
     def _build_positions(self):
-        """根据信号构建基础仓位序列 (0 或 1)"""
-        self.positions = self.signals.replace(-1, 0).cumsum()
-        self.positions = (self.positions > 0).astype(int)
+        """根据信号构建基础持仓状态序列 (0 或 1)
+
+        1 = 买入（转为持有），-1 = 卖出（转为空仓），0 = 保持上一状态。
+
+        注意：不能用 signals.replace(-1, 0).cumsum()，那样 -1 被当成 0，
+        cumsum 只增不减，第一次买入后永远不离场，所有卖出信号失效。
+        """
+        state = self.signals.replace(0, np.nan).ffill().fillna(0)
+        self.positions = (state > 0).astype(int)
 
     def _apply_stop_loss(self):
         """
         止损：当持仓期间价格从入场点回撤超过 stop_loss 时强制平仓。
-        通过遍历实现，因为止损逻辑是顺序依赖的。
+
+        止损后保持空仓，直到出现新的买入信号（1）才重新进场，避免次日
+        又被同一条持仓状态「自动买回」并在同一段下跌里反复止损。
         """
         if self.stop_loss <= 0 or self.positions is None:
             return
@@ -59,18 +67,31 @@ class BacktestEngine:
 
         in_position = False
         entry_price = 0.0
+        stopped = False  # 已止损，等待下一个买入信号
 
         for i in range(len(pos)):
-            if pos[i] == 1 and not in_position:
-                in_position = True
-                entry_price = close[i]
-            elif pos[i] == 0 and in_position:
-                in_position = False
-            elif in_position:
-                if close[i] < entry_price * (1.0 - self.stop_loss):
+            if stopped:
+                if signals_arr[i] == 1:
+                    stopped = False
+                    in_position = True
+                    entry_price = close[i]
+                    pos[i] = 1
+                else:
+                    pos[i] = 0
+                    in_position = False
+                continue
+
+            if pos[i] == 1:
+                if not in_position:
+                    in_position = True
+                    entry_price = close[i]
+                elif close[i] < entry_price * (1.0 - self.stop_loss):
                     pos[i] = 0
                     signals_arr[i] = -1
                     in_position = False
+                    stopped = True
+            else:
+                in_position = False
 
         self.positions = pd.Series(pos, index=self.positions.index)
         self.signals = pd.Series(signals_arr, index=self.signals.index)
