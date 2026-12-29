@@ -132,6 +132,7 @@ def api_backtest():
                 'kurtosis': round(float(daily_ret.kurtosis()), 2),
             },
             'trades': trades,
+            'diagnostics': getattr(engine, 'skipped', {}) or {},
             'data_info': {
                 'total_rows': len(df),
                 'start_date': str(df['date'].iloc[0].date()),

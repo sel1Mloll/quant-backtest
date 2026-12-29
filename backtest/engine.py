@@ -215,6 +215,9 @@ class BacktestEngine:
         entry_price = 0.0        # 止损参考价
         stopped = False
         stop_pending = False
+        # 零成交诊断：记录想过买但没买成的原因
+        skipped = {"资金不足一手": 0, "涨停买不进": 0, "停牌": 0}
+        skip_price = None
 
         equity = np.zeros(n)
         held = np.zeros(n, dtype=int)
@@ -283,6 +286,9 @@ class BacktestEngine:
                 w = 0.0
             w = max(0.0, min(1.0, w))
 
+            if suspended:
+                if w > 1e-9 and shares == 0:
+                    skipped["停牌"] += 1
             if not suspended:
                 if w <= 1e-9:
                     # 清仓
@@ -307,6 +313,8 @@ class BacktestEngine:
                         allowed = True
                         if self.a_share_rules:
                             allowed = can_buy_at_open(o, prev_close, self.code, self.is_st, self.name)
+                        if not allowed:
+                            skipped["涨停买不进"] += 1
                         if allowed:
                             price = cm.buy_price(o)
                             if self.a_share_rules and lu is not None:
@@ -320,6 +328,10 @@ class BacktestEngine:
                             qty = cm.max_affordable_shares(budget, price, self.lot_size)
                             if qty > 0:
                                 _buy(t, price, qty, reason)
+                            else:
+                                skipped["资金不足一手"] += 1
+                                if skip_price is None:
+                                    skip_price = price
                     elif shares > 0 and big_diff and diff_value < 0:
                         # 权重下降：部分减仓（按整手卖，零股只在清仓时卖）
                         allowed = True
@@ -356,6 +368,8 @@ class BacktestEngine:
         self._daily_returns = daily_returns
         self._benchmark = benchmark
         self._last_closes = closes
+        self.skipped = skipped
+        self.skip_price = skip_price
         self.trade_log_source = "accounting"
         return equity_s, benchmark
 
@@ -387,7 +401,31 @@ class BacktestEngine:
                 metrics["总交易费用"] = f"{total_fee:.2f}"
                 metrics["交易成本占比"] = f"{total_fee / initial_capital:.4%}"
                 metrics["成交笔数"] = int(len(trades))
+            else:
+                metrics["总交易费用"] = "0.00"
+                metrics["交易成本占比"] = "0.0000%"
+                metrics["成交笔数"] = 0
             metrics.update(summarize_trades(trades))
+            # 诊断：一次都没成交时，把原因写清楚，避免用户看到"收益 0.00%"不知道为什么
+            if trades is None or len(trades) == 0:
+                parts = []
+                skipped = getattr(self, "skipped", {}) or {}
+                skip_price = getattr(self, "skip_price", None)
+                if skipped.get("资金不足一手"):
+                    if skip_price is not None:
+                        need = float(skip_price) * self.lot_size
+                        parts.append(
+                            f"资金不足一手（股价约 {float(skip_price):.2f} 元，一手 {self.lot_size} 股需约 "
+                            f"{need:,.0f} 元，初始资金 {float(initial_capital):,.0f} 元）"
+                        )
+                    else:
+                        parts.append("资金不足一手")
+                if skipped.get("涨停买不进"):
+                    parts.append(f"涨停开盘买不进 {skipped['涨停买不进']} 次")
+                if skipped.get("停牌"):
+                    parts.append(f"停牌跳过 {skipped['停牌']} 次")
+                if parts:
+                    metrics["未成交提示"] = "未成交原因：" + "；".join(parts)
         else:
             self._apply_stop_loss()
             strategy_returns, daily_returns = self._calculate_returns(initial_capital)

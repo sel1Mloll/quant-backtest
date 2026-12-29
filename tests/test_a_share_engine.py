@@ -286,3 +286,29 @@ class TestMetricsStandard:
         assert st["单笔胜率"] == "50.00%"
         assert float(st["盈亏比"]) == pytest.approx(3.75, abs=0.01)
         assert st["最大连亏"] == 2
+
+
+# ---- 零成交诊断（真实高价股 + 小额资金）----
+class TestZeroTradeDiagnostics:
+    def test_insufficient_cash_for_one_lot(self):
+        # 股价 1400 元，一手 100 股需 14 万；10 万买不起 → 零成交但要给出原因
+        data = make_data(closes=[1400, 1400, 1400, 1400, 1400, 1400],
+                         opens=[1400, 1400, 1400, 1400, 1400, 1400])
+        e = BacktestEngine(data, FixedSignals(buys=[1]), cost_model=CostModel(),
+                           a_share_rules=True, code="600519")
+        m, _ = e.run(100000)
+        assert m["成交笔数"] == 0
+        assert m["总收益率"] == "0.00%"
+        assert "资金不足一手" in m["未成交提示"]
+        assert "143" in m["未成交提示"] or "140" in m["未成交提示"]
+        assert e.skipped["资金不足一手"] > 0
+
+    def test_sufficient_cash_trades(self):
+        data = make_data(closes=[1400, 1400, 1420, 1430, 1430, 1430],
+                         opens=[1400, 1400, 1400, 1420, 1430, 1430])
+        e = BacktestEngine(data, FixedSignals(buys=[1]), cost_model=CostModel(),
+                           a_share_rules=True, code="600519")
+        m, _ = e.run(200000)
+        assert m["成交笔数"] >= 1
+        assert "未成交提示" not in m
+        assert e.skipped["资金不足一手"] == 0 or m["成交笔数"] >= 1
