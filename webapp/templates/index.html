@@ -95,7 +95,7 @@ body{font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;background
     <div class="sec">
       <h3>风控设置</h3>
       <div class="fg-row">
-        <div class="fg"><label>佣金费率</label><input id="r-commission" type="number" value="0" min="0" max="0.01" step="0.0001"></div>
+        <div class="fg"><label>佣金费率（万三=0.0003）</label><input id="r-commission" type="number" value="0.0003" min="0" max="0.01" step="0.0001"></div>
         <div class="fg"><label>滑点比例</label><input id="r-slippage" type="number" value="0" min="0" max="0.01" step="0.0001"></div>
       </div>
       <div class="fg">
@@ -108,6 +108,8 @@ body{font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;background
           <option value="none">全仓</option>
           <option value="fixed">固定比例</option>
           <option value="kelly">凯利公式</option>
+          <option value="vol_target">波动率目标（低波动才满仓）</option>
+          <option value="gp_smooth">GP 平滑调仓（降换手）</option>
         </select>
       </div>
       <div id="r-fixed-fields" style="display:none">
@@ -122,6 +124,22 @@ body{font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;background
           <div class="fg"><label>平均亏损率</label><input id="r-avgloss" type="number" value="0.02" step="0.01"></div>
           <div class="fg"><label>半凯利</label><select id="r-halfkelly"><option value="true">是</option><option value="false">否</option></select></div>
         </div>
+      </div>
+      <div id="r-voltarget-fields" style="display:none">
+        <div class="fg-row">
+          <div class="fg"><label>目标年化波动（0.20=20%）</label><input id="r-targetvol" type="number" value="0.20" min="0.05" max="1" step="0.05"></div>
+          <div class="fg"><label>波动窗口（日）</label><input id="r-volwindow" type="number" value="21" min="5" max="120" step="1"></div>
+        </div>
+      </div>
+      <div id="r-gp-fields" style="display:none">
+        <div class="fg"><label>单边成本 bps（默认 5）</label><input id="r-fee_bps" type="number" value="5" min="0" max="100" step="1"></div>
+      </div>
+      <div class="fg">
+        <label>成交模式</label>
+        <select id="r-fill-mode">
+          <option value="next_open">T日信号 → T+1开盘成交（审计口径）</option>
+          <option value="close">T日收盘成交（旧版保守对比）</option>
+        </select>
       </div>
     </div>
     <button id="btn-run" onclick="runBacktest()">运行回测</button>
@@ -142,7 +160,7 @@ body{font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;background
         <div class="chart-box"><h3>月度收益热力图</h3><div id="c-heat" style="height:280px"></div></div>
         <div class="chart-box"><h3>收益率分布</h3><div id="c-dist" style="height:280px"></div></div>
       </div>
-      <div class="chart-box"><h3>交易记录</h3><div class="ttable-wrap"><table class="ttable" id="t-table"><thead><tr><th>日期</th><th>操作</th><th>价格</th></tr></thead><tbody></tbody></table></div></div>
+      <div class="chart-box"><h3>交易记录</h3><div class="ttable-wrap"><table class="ttable" id="t-table"><thead><tr><th>日期</th><th>操作</th><th>价格</th><th>股数</th><th>金额</th><th>费用</th><th>盈亏</th><th>原因</th></tr></thead><tbody></tbody></table></div></div>
     </div>
   </div>
 </div>
@@ -168,6 +186,8 @@ document.addEventListener('DOMContentLoaded',()=>{
   document.getElementById('r-sizing').onchange=function(){
     document.getElementById('r-fixed-fields').style.display=this.value==='fixed'?'':'none';
     document.getElementById('r-kelly-fields').style.display=this.value==='kelly'?'':'none';
+    document.getElementById('r-voltarget-fields').style.display=this.value==='vol_target'?'':'none';
+    document.getElementById('r-gp-fields').style.display=this.value==='gp_smooth'?'':'none';
   };
   window.addEventListener('resize',()=>{Object.values(charts).forEach(c=>{try{c&&c.resize()}catch(e){}})});
 });
@@ -198,7 +218,9 @@ async function runBacktest(){
     initial_capital:v('ds-capital'),strategy:sk,params:params,
     risk:{commission:v('r-commission'),slippage:v('r-slippage'),stop_loss:v('r-stoploss'),
       sizing:vs('r-sizing'),fraction:v('r-fraction'),win_rate:v('r-winrate'),
-      avg_win:v('r-avgwin'),avg_loss:v('r-avgloss'),half_kelly:vs('r-halfkelly')==='true'}
+      avg_win:v('r-avgwin'),avg_loss:v('r-avgloss'),half_kelly:vs('r-halfkelly')==='true',
+      target_vol:v('r-targetvol'),vol_window:v('r-volwindow'),fee_bps:v('r-fee_bps')},
+    fill_mode:vs('r-fill-mode')
   };
   try{
     const res=await fetch('/api/backtest',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -231,7 +253,10 @@ function render(d){
   try{renderTrades(d.trades)}catch(e){console.error('Trades:',e)}
 }
 
-var KPI_MAP=[['总收益率',''],['年化收益率',''],['夏普比率',''],['索提诺比率',''],['最大回撤','neg'],['年化波动率',''],['Calmar比率',''],['日胜率',''],['交易天数','neu']];
+var KPI_MAP=[['总收益率',''],['年化收益率',''],['夏普比率',''],['索提诺比率',''],['最大回撤','neg'],
+  ['年化波动率',''],['Calmar比率',''],['日胜率',''],['交易天数','neu'],
+  ['成交模式','neu'],['成交笔数','neu'],['平仓笔数','neu'],['单笔胜率',''],['盈亏比',''],
+  ['最大连亏','neu'],['总交易费用','neu'],['交易成本占比','neu']];
 function renderKPI(m){
   var h='';
   KPI_MAP.forEach(function(item){
@@ -365,13 +390,21 @@ function renderDist(dist){
   charts.dist.setOption(opt,true);
 }
 
+function fmtNum(x,n){return (x==null||isNaN(x))?'—':Number(x).toFixed(n)}
 function renderTrades(trades){
   var tbody=document.querySelector('#t-table tbody');
-  if(!trades.length){tbody.innerHTML='<tr><td colspan="3" style="color:var(--text3);text-align:center;padding:20px">无交易记录</td></tr>';return}
+  if(!trades.length){tbody.innerHTML='<tr><td colspan="8" style="color:var(--text3);text-align:center;padding:20px">无交易记录</td></tr>';return}
   var h='';
   trades.forEach(function(t){
     var c=t.action.indexOf('买')>=0?'pos':'neg';
-    h+='<tr><td>'+t.date+'</td><td class="'+c+'">'+t.action+'</td><td>'+t.price.toFixed(2)+'</td></tr>';
+    var pnlCls='';
+    if(t.pnl!=null&&!isNaN(t.pnl))pnlCls=t.pnl>=0?'pos':'neg';
+    h+='<tr><td>'+t.date+'</td><td class="'+c+'">'+t.action+'</td><td>'+t.price.toFixed(2)+'</td>'
+      +'<td>'+(t.shares!=null?t.shares:'—')+'</td>'
+      +'<td>'+fmtNum(t.amount,2)+'</td>'
+      +'<td>'+fmtNum(t.fee,2)+'</td>'
+      +'<td class="'+pnlCls+'">'+(t.pnl!=null?fmtNum(t.pnl,2):'—')+'</td>'
+      +'<td>'+(t.reason||'')+'</td></tr>';
   });
   tbody.innerHTML=h;
 }
